@@ -38,9 +38,12 @@ async function loadModel() {
 
     processor = await AutoProcessor.from_pretrained(MODEL_ID);
 
-    // Try WebGPU fp32, fallback to WASM fp32
+    // fp32 only. fp16 loads but produces garbage: the repo's fp16 ONNX was built
+    // by patching fine-tuned weights into the base model's fp16 graph, whose node
+    // layout differs from the fp32 graph the mapping was built for, so the weights
+    // mismap. Proper fp16 needs a clean fp16 re-export of the fine-tuned model.
     try {
-      const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'low-power' });
+      const adapter = await navigator.gpu?.requestAdapter();
       if (adapter) {
         navigator.gpu.requestAdapter = async () => adapter;
         model = await AutoModelForVision2Seq.from_pretrained(MODEL_ID, { dtype: 'fp32', device: 'webgpu' });
@@ -113,6 +116,22 @@ function cleanOcrText(rawText) {
   });
   text = words.join(' ').trim();
   return text.length < 3 ? '' : text;
+}
+
+// Sanitize OCR text for screen-reader friendliness: strip quotes/symbols
+// (incl. curly quotes “ ” ‘ ’) that get announced literally as "quote", and
+// collapse whitespace. Returns '' if nothing readable remains.
+function sanitizeTextForSpeech(text) {
+  if (!text) return '';
+  let out = text
+    // Keep letters, numbers, spaces, and basic sentence punctuation only.
+    .replace(/[^\p{L}\p{N}\s.,!?'-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    // Trim stray punctuation/space from the ends.
+    .replace(/^[\s.,!?'-]+|[\s.,!?'-]+$/g, '')
+    .trim();
+  if (out.length <= 3 || !/\p{L}/u.test(out)) return '';
+  return out;
 }
 
 async function isolateTextByColor(blobUrl) {
@@ -320,8 +339,13 @@ async function describeGif(url, ocrEnabled = true) {
   const [{ caption: rawCaption, genTime }, ocrText] = await Promise.all([captionPromise, ocrPromise]);
   const tDone = performance.now();
 
-  let caption = rawCaption;
-  if (ocrText && ocrText.length > 3) caption += '. Text: ' + ocrText;
+  // Accessibility-friendly description: announce it's an animated GIF, join
+  // the model's sentence fragments into one clean clause (no double periods),
+  // and append any on-screen text stripped of symbols a screen reader would
+  // read out literally.
+  let caption = 'GIF displays ' + rawCaption.trim().replace(/\.\s+/g, ' and ').replace(/\.+\s*$/, '');
+  const spokenOcr = sanitizeTextForSpeech(ocrText);
+  if (spokenOcr) caption += ', with text saying ' + spokenOcr;
 
   const metrics = {
     modelLoadMs: Math.round(modelLoadTime),

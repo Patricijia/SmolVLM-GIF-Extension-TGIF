@@ -26,6 +26,49 @@ const allMetrics = [];
 let firstModelLoadMs = null;
 let firstOcrLoadMs = null;
 
+// Screen-reader live region announcing how many GIFs have been captioned.
+// IMPORTANT: insert the region EMPTY at page load so the screen reader is
+// already observing it — a live region inserted with text already inside is
+// usually NOT announced by Orca/AT-SPI. Updates to its text then announce.
+let srLiveRegion = null;
+function initLiveRegion() {
+  if (srLiveRegion || !document.body) return;
+  srLiveRegion = document.createElement('div');
+  srLiveRegion.id = 'gif-a11y-status';
+  // aria-live only (no role="status") so the screen reader announces just the
+  // text — role="status" makes Orca also speak the word "status".
+  srLiveRegion.setAttribute('aria-live', 'polite');
+  srLiveRegion.setAttribute('aria-atomic', 'true');
+  // position:fixed at the top keeps the region in the viewport, so when the
+  // screen reader brings the updating region into view it never scrolls the
+  // page (an absolute region at the bottom of <body> scrolls to the bottom).
+  srLiveRegion.style.cssText =
+    'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;overflow:hidden;' +
+    'clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;';
+  document.body.appendChild(srLiveRegion);
+}
+function announceCaptionProgress() {
+  initLiveRegion();
+  if (!srLiveRegion) return;
+  const plural = totalGifs === 1 ? 'GIF' : 'GIFs';
+  let msg;
+  if (totalGifs === 0) {
+    return;
+  } else if (labelsApplied === 0) {
+    // Upfront notice so the screen-reader user knows work has started and waits.
+    msg = 'Captioning ' + totalGifs + ' ' + plural + ' on this page. ' +
+          'This may take a moment, please wait.';
+  } else if (labelsApplied >= totalGifs) {
+    msg = 'All ' + totalGifs + ' ' + plural + ' on this page captioned.';
+  } else {
+    msg = labelsApplied + ' of ' + totalGifs + ' ' + plural + ' captioned.';
+  }
+  // Clear, then set on the next tick: forces a DOM mutation Orca reliably
+  // announces (even if the text is similar to the previous value).
+  srLiveRegion.textContent = '';
+  setTimeout(() => { if (srLiveRegion) srLiveRegion.textContent = msg; }, 60);
+}
+
 async function labelGif(gif) {
   const url = gif.src;
   if (seen.has(url)) return;
@@ -50,8 +93,12 @@ async function labelGif(gif) {
     gif.setAttribute('role', 'img');
     gif.setAttribute('tabindex', '0');
 
-    // Display label visually next to image (teal badge for SmolVLM)
+    // Display label visually next to image (teal badge for SmolVLM).
+    // aria-hidden: the caption is already on the GIF via alt/aria-label, so the
+    // badge is purely visual. Hiding it from AT stops the screen reader from
+    // reading it twice AND from scrolling the page to these body-appended badges.
     const tag = document.createElement('span');
+    tag.setAttribute('aria-hidden', 'true');
     tag.innerText = label;
     tag.style.cssText =
       'background: #00c9a7; color: black; font-size: 12px; padding: 2px 4px; ' +
@@ -63,6 +110,7 @@ async function labelGif(gif) {
 
     retryCount.delete(url);
     labelsApplied++;
+    announceCaptionProgress();
 
     // Store metrics (same structure as vit-gpt2)
     if (metrics) {
@@ -252,12 +300,16 @@ function scanAndLabelGIFs() {
 
   if (gifs.length > 0) {
     totalGifs += gifs.length;
+    // Tell the screen reader captioning has started (it runs before the first
+    // result, which can take a while on first load / model download).
+    announceCaptionProgress();
     console.log('[GIF] Found ' + gifs.length + ' new GIFs (' + totalGifs + ' total)');
   }
 
   gifs.forEach(labelGif);
 }
 
+initLiveRegion();
 scanAndLabelGIFs();
 
 const observer = new MutationObserver(scanAndLabelGIFs);
